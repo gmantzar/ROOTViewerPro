@@ -35,12 +35,21 @@
       {
         "command": "rootViewerPro.openWithViewer",
         "title": "ROOT Viewer Pro: Open ROOT File"
+      },
+      {
+        "command": "rootViewerPro.addToActiveViewer",
+        "title": "ROOT Viewer Pro: Add to Active Viewer (Compare)"
       }
     ],
     "menus": {
       "explorer/context": [
         {
           "command": "rootViewerPro.openWithViewer",
+          "when": "resourceExtname == .root",
+          "group": "navigation"
+        },
+        {
+          "command": "rootViewerPro.addToActiveViewer",
           "when": "resourceExtname == .root",
           "group": "navigation"
         }

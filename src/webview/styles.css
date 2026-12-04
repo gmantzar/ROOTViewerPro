@@ -601,3 +601,322 @@ html, body {
   background: rgba(185, 28, 28, 0.95);
   color: #ffffff;
 }
+
+/* Top Plot Tab Bar */
+.tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 0 6px;
+  background: var(--rv-bg);
+  border-bottom: 1px solid var(--rv-border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+
+.plot-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 5px 8px 5px 10px;
+  background: var(--rv-sidebar-bg);
+  color: var(--rv-muted);
+  border: 1px solid var(--rv-border);
+  border-bottom: none;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.plot-tab:hover {
+  color: var(--rv-fg);
+  background: var(--rv-hover);
+}
+
+.plot-tab.active {
+  color: var(--rv-fg);
+  background: var(--rv-sidebar-bg);
+  border-top: 2px solid var(--rv-primary-bg);
+  font-weight: 600;
+}
+
+.plot-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plot-tab-close {
+  background: transparent;
+  border: none;
+  color: var(--rv-muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 3px;
+  border-radius: 3px;
+}
+
+.plot-tab-close:hover {
+  color: var(--rv-fg);
+  background: rgba(128, 128, 128, 0.25);
+}
+
+.plot-tab-add {
+  background: transparent;
+  border: none;
+  color: var(--rv-muted);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: 3px;
+  margin-bottom: 2px;
+  flex-shrink: 0;
+}
+
+.plot-tab-add:hover {
+  color: var(--rv-fg);
+  background: var(--rv-hover);
+}
+
+/* Rebin Controls */
+.toolbar-label {
+  font-size: 11px;
+  color: var(--rv-muted);
+  user-select: none;
+}
+
+.rebin-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--rv-primary-bg);
+  color: var(--rv-primary-fg);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* ROOT TColor Palette Popover */
+.color-popover {
+  position: fixed;
+  z-index: 500;
+  background: var(--rv-sidebar-bg);
+  border: 1px solid var(--rv-border);
+  border-radius: 6px;
+  padding: 9px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  width: 244px;
+}
+
+.color-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--rv-muted);
+  margin-bottom: 7px;
+  gap: 8px;
+  height: 18px;
+  line-height: 18px;
+}
+
+.color-popover-title {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.color-popover-current {
+  color: var(--rv-fg);
+  font-family: var(--vscode-editor-font-family, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  min-width: 0;
+}
+
+.color-popover-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+}
+
+.color-cell {
+  width: 100%;
+  height: 22px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.08s ease;
+}
+
+.color-cell:hover {
+  transform: scale(1.12);
+  border-color: #ffffff;
+}
+
+.color-cell.selected {
+  outline: 2px solid var(--rv-primary-bg);
+  outline-offset: 1px;
+}
+
+.color-popover-label-section {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rv-border);
+}
+
+.color-popover-label-caption {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--rv-muted);
+  margin-bottom: 4px;
+}
+
+.color-popover-label-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.color-popover-label-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  background: var(--rv-input-bg);
+  color: var(--rv-input-fg);
+  border: 1px solid var(--rv-input-border);
+  border-radius: 3px;
+  font-size: 11px;
+  outline: none;
+}
+
+.color-popover-label-input:focus {
+  border-color: var(--rv-primary-bg);
+}
+
+/* Warning Toast */
+.status-toast.toast-warning {
+  background: rgba(180, 83, 9, 0.96);
+  color: #fffbeb;
+}
+
+/* Export Dropdown Menu */
+.dropdown-wrap {
+  position: relative;
+  display: inline-block;
+}
+
+.dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 450;
+  min-width: 196px;
+  background: var(--rv-sidebar-bg);
+  border: 1px solid var(--rv-border);
+  border-radius: 5px;
+  padding: 4px 0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.dropdown-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 12px;
+  background: transparent;
+  border: none;
+  color: var(--rv-fg);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dropdown-item:hover {
+  background: var(--rv-primary-bg);
+  color: var(--rv-primary-fg);
+}
+
+.dropdown-sep {
+  height: 1px;
+  background: var(--rv-border);
+  margin: 4px 0;
+}
+
+/* Drag & Drop Overlay */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 700;
+  background: rgba(14, 99, 156, 0.22);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.drop-overlay-box {
+  padding: 24px 36px;
+  border: 2px dashed var(--rv-primary-bg);
+  border-radius: 10px;
+  background: var(--rv-sidebar-bg);
+  color: var(--rv-fg);
+  text-align: center;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.drop-overlay-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.drop-overlay-sub {
+  font-size: 12px;
+  color: var(--rv-muted);
+}
+
+/* Instant Floating Filename + Path Tooltip */
+.path-tooltip {
+  position: fixed;
+  z-index: 600;
+  pointer-events: none;
+  background: var(--vscode-editorHoverWidget-background, #252526);
+  color: var(--vscode-editorHoverWidget-foreground, #e5e7eb);
+  border: 1px solid var(--vscode-editorHoverWidget-border, #454545);
+  border-radius: 4px;
+  padding: 5px 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  max-width: 520px;
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-all;
+}
+
+.path-tooltip .tt-file {
+  font-weight: 700;
+  color: var(--rv-fg);
+}
+
+.path-tooltip .tt-path {
+  font-family: var(--vscode-editor-font-family, monospace);
+  color: #93c5fd;
+}
+
+.path-tooltip .tt-extra {
+  color: var(--rv-muted);
+  font-size: 10px;
+  margin-top: 2px;
+}

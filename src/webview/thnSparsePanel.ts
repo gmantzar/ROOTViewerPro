@@ -10,7 +10,17 @@ import {
 } from '../shared/thnSparse';
 
 export interface SparseProjectCallback {
-  onProject: (hist: any, label: string, sourceInfo: string, asSame: boolean) => Promise<void>;
+  onProject: (
+    hist: any,
+    meta: {
+      label: string;
+      fileName: string;
+      rootPath: string;
+      sparseKey: string;
+    },
+    asSame: boolean,
+    isInitialOpen: boolean
+  ) => Promise<void>;
 }
 
 interface AxisCutState {
@@ -21,7 +31,9 @@ interface AxisCutState {
 
 export class THnSparsePanel {
   private sparse: UnpackedTHnSparse | null = null;
-  private sourcePrefix = '';
+  private fileName = '';
+  private rootPath = '';
+  private sparseKey = '';
   private mode: '1d' | '2d' = '1d';
   private axisX = 0;
   private axisY = 1;
@@ -44,9 +56,16 @@ export class THnSparsePanel {
     return this.sparse !== null;
   }
 
-  async open(sparse: UnpackedTHnSparse, sourcePrefix: string): Promise<void> {
+  async open(
+    sparse: UnpackedTHnSparse,
+    fileName: string,
+    rootPath: string,
+    sparseKey: string
+  ): Promise<void> {
     this.sparse = sparse;
-    this.sourcePrefix = sourcePrefix;
+    this.fileName = fileName;
+    this.rootPath = rootPath;
+    this.sparseKey = sparseKey;
     this.mode = '1d';
     this.axisX = 0;
     this.axisY = sparse.ndim > 1 ? 1 : 0;
@@ -60,7 +79,7 @@ export class THnSparsePanel {
     this.container.classList.remove('hidden');
     this.renderUi();
     // Immediately project Axis 0 so the user sees a plot right away!
-    await this.runProjection(false);
+    await this.runProjection(false, true);
   }
 
   private getActiveCuts(): Record<number, AxisRangeCut | undefined> {
@@ -98,7 +117,7 @@ export class THnSparsePanel {
       : `${shortName} ${projTag}`;
   }
 
-  private async runProjection(asSame: boolean): Promise<void> {
+  private async runProjection(asSame: boolean, isInitialOpen = false): Promise<void> {
     if (!this.sparse) return;
     const activeCuts = this.getActiveCuts();
     const t0 = performance.now();
@@ -114,7 +133,17 @@ export class THnSparsePanel {
     }
 
     const label = this.buildProjectionLabel();
-    await this.callbacks.onProject(hist, label, `${this.sourcePrefix} (${label})`, asSame);
+    await this.callbacks.onProject(
+      hist,
+      {
+        label,
+        fileName: this.fileName,
+        rootPath: this.rootPath,
+        sparseKey: this.sparseKey,
+      },
+      asSame,
+      isInitialOpen
+    );
   }
 
   private renderUi(): void {

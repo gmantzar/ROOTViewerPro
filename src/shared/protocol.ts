@@ -29,9 +29,13 @@ export type HostToWebviewMessage =
       message: string;
     };
 
+export type ExportFileKind = 'png' | 'svg' | 'csv' | 'py';
+
 export type WebviewToHostMessage =
   | { type: 'ready' }
   | { type: 'requestAddFile' }
+  | { type: 'addFileUris'; uris: string[] }
   | { type: 'removeFile'; fileId: string }
   | { type: 'refreshFile'; fileId: string }
-  | { type: 'saveImage'; suggestedName: string; data: string; isBase64: boolean };
+  | { type: 'saveFile'; kind: ExportFileKind; suggestedName: string; data: string; isBase64: boolean }
+  | { type: 'copyText'; text: string };

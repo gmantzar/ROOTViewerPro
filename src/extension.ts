@@ -30,6 +30,20 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await vscode.commands.executeCommand('vscode.openWith', target, RootEditorProvider.viewType);
     }),
+    vscode.commands.registerCommand(
+      'rootViewerPro.addToActiveViewer',
+      async (uri?: vscode.Uri, allUris?: vscode.Uri[]) => {
+        const targets = allUris && allUris.length > 0 ? allUris : uri ? [uri] : [];
+        if (targets.length === 0) {
+          return;
+        }
+        const added = provider.addFilesToActivePanel(targets.map((u) => u.fsPath));
+        if (!added) {
+          // No active ROOT Viewer Pro tab open yet — open the first file in a new viewer tab
+          await vscode.commands.executeCommand('vscode.openWith', targets[0], RootEditorProvider.viewType);
+        }
+      }
+    ),
     {
       dispose: () => {
         fileServer?.dispose();
