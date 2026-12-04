@@ -1,0 +1,67 @@
+{
+  "name": "root-viewer-pro",
+  "displayName": "ROOT Viewer Pro (THnSparse & Draw Same)",
+  "description": "CERN ROOT file viewer for VS Code and Remote-SSH with THnSparse projections, cross-file Draw('same'), and area normalization.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onCustomEditor:rootViewerPro.editor"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "rootViewerPro.editor",
+        "displayName": "ROOT Viewer Pro",
+        "selector": [
+          {
+            "filenamePattern": "*.root"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "rootViewerPro.openWithViewer",
+        "title": "ROOT Viewer Pro: Open ROOT File"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "rootViewerPro.openWithViewer",
+          "when": "resourceExtname == .root",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test:thnsparse": "node test/verify_thnsparse.mjs",
+    "package": "npm run build && npx @vscode/vsce package --no-dependencies --allow-missing-repository"
+  },
+  "dependencies": {
+    "jsroot": "^7.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0"
+  }
+}
