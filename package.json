@@ -2,7 +2,7 @@
   "name": "root-viewer-pro",
   "displayName": "ROOT Viewer Pro",
   "description": "CERN ROOT file viewer for VS Code and Remote-SSH with THnSparse projections, multi-tab plots, cross-file Draw('same'), TH1/TH2 rebinning, area normalization, and CSV/Matplotlib export.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "GeorgiosMantzaridis",
   "icon": "media/icon.png",
   "license": "MIT",

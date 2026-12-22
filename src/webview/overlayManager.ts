@@ -6,7 +6,9 @@ import {
   resize,
   clTLegend,
   clTLegendEntry,
-  getElementPadPainter,
+  clTPaveStats,
+  getElementCanvPainter,
+  getElementMainPainter,
   gStyle,
 } from 'jsroot';
 import { rebin1DInPlace, rebin2DInPlace } from '../shared/rebin';
@@ -18,7 +20,7 @@ import {
 } from '../shared/exportData';
 import { DEFAULT_OVERLAY_COLOR_SEQUENCE, rootColorToCss } from './colorPicker';
 
-export type DrawableKind = '1d' | '2d' | 'graph' | 'canvas' | 'other';
+export type DrawableKind = '1d' | '2d' | 'graph' | 'graph2d' | 'multigraph' | 'canvas' | 'other';
 
 export interface OverlayItem {
   id: string;
@@ -30,6 +32,8 @@ export interface OverlayItem {
   kind: DrawableKind;
   drawOpt: string;
   color: number;
+  /** True once user explicitly picked a color (or when auto-colored in multi-overlay) */
+  colorCustomized: boolean;
   lineWidth: number;
   markerStyle: number;
   visible: boolean;
@@ -50,15 +54,36 @@ export interface RebinState {
   history: Array<{ rebinX: number; rebinY: number }>;
 }
 
+export interface NdcBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface PadViewState {
+  logX: number;
+  logY: number;
+  logZ: number;
+  gridX: boolean;
+  gridY: boolean;
+  tickX: number;
+  tickY: number;
+  zoomX: [number, number] | null;
+  zoomY: [number, number] | null;
+  zoomZ: [number, number] | null;
+  legendNdc: NdcBox | null;
+  statsNdc: NdcBox | null;
+}
+
 export interface PlotTab {
   id: string;
   title: string;
   items: OverlayItem[];
   options: PlotDisplayOptions;
   rebin: RebinState;
-  /** Remember JSROOT's built-in log & grid state across re-renders (rebin/norm/tab switch) */
-  padLog: { x: boolean; y: boolean; z: boolean };
-  padGrid: { x: boolean; y: boolean };
+  /** Preserves zoom, log scale, grid, ticks, and dragged Legend/Stats positions */
+  padState: PadViewState;
   /** Optional key tying this tab to a specific THnSparse object */
   sparseKey?: string;
 }
@@ -73,7 +98,21 @@ export function classifyObject(obj: any): DrawableKind {
   if (t.startsWith('TH2') || t.startsWith('TProfile2')) {
     return '2d';
   }
-  if (t.startsWith('TGraph')) {
+  if (t === 'TMultiGraph') {
+    return 'multigraph';
+  }
+  if (t.startsWith('TGraph2D')) {
+    return 'graph2d';
+  }
+  if (t === 'TGraphPolar' || t === 'TGraphPolargram' || t === 'TGraphTime') {
+    return 'other';
+  }
+  if (
+    t.startsWith('TGraph') ||
+    t === 'TCutG' ||
+    t.startsWith('RooHist') ||
+    t.startsWith('RooCurve')
+  ) {
     return 'graph';
   }
   if (t === 'TCanvas' || t === 'TPad') {
@@ -82,14 +121,24 @@ export function classifyObject(obj: any): DrawableKind {
   return 'other';
 }
 
-export function defaultDrawOptFor(kind: DrawableKind): string {
+export function defaultDrawOptFor(kind: DrawableKind, obj?: any): string {
   switch (kind) {
     case '1d':
       return 'hist';
     case '2d':
       return 'colz';
-    case 'graph':
+    case 'graph': {
+      const t: string = obj?._typename ?? '';
+      // Plain TGraph: show both line and markers; error graphs: axes + markers + error bars
+      if (t === 'TGraph' || t === 'TCutG' || t.startsWith('RooCurve')) {
+        return 'ALP';
+      }
       return 'AP';
+    }
+    case 'graph2d':
+      return 'colz';
+    case 'multigraph':
+      return 'A';
     default:
       return '';
   }
@@ -107,6 +156,23 @@ function defaultDisplayOptions(): PlotDisplayOptions {
 
 function defaultRebinState(): RebinState {
   return { rebinX: 1, rebinY: 1, history: [] };
+}
+
+function defaultPadState(): PadViewState {
+  return {
+    logX: 0,
+    logY: 0,
+    logZ: 0,
+    gridX: false,
+    gridY: false,
+    tickX: 0,
+    tickY: 0,
+    zoomX: null,
+    zoomY: null,
+    zoomZ: null,
+    legendNdc: null,
+    statsNdc: null,
+  };
 }
 
 function getBinWidth1D(axis: any, bin: number): number {
@@ -153,15 +219,40 @@ export function computeHistogramIntegral(obj: any, useBinWidth: boolean): number
   return 0;
 }
 
+function applyColorToGraphOrHist(obj: any, color: number, lineWidth: number, markerStyle: number, kind: DrawableKind): void {
+  obj.fLineColor = color;
+  obj.fMarkerColor = color;
+  if (kind === '1d') {
+    obj.fLineWidth = lineWidth;
+    obj.fMarkerStyle = markerStyle;
+    obj.fFillStyle = 0;
+  } else if (kind === 'graph') {
+    obj.fLineWidth = Math.max(1, obj.fLineWidth || lineWidth);
+    // Preserve custom marker styles saved in the ROOT file; only upgrade invisible 1-pixel dot (<=1)
+    if (!obj.fMarkerStyle || obj.fMarkerStyle <= 1) {
+      obj.fMarkerStyle = markerStyle;
+      obj.fMarkerSize = Math.max(0.9, obj.fMarkerSize || 1);
+    }
+    // Also update TGraphMultiErrors per-error-set line colors when present
+    if (Array.isArray(obj.fAttLine)) {
+      for (const att of obj.fAttLine) {
+        if (att && typeof att === 'object') {
+          att.fLineColor = color;
+        }
+      }
+    }
+  }
+}
+
 /**
  * Deep-clones a ROOT object, applies non-destructive rebinning (TH1 / TH2),
- * and optionally normalizes to `targetArea` with exact fSumw2 propagation.
+ * ensures visible styling for TGraphs, and optionally normalizes to `targetArea`.
  */
 function prepareDrawableClone(
   item: OverlayItem,
   opts: PlotDisplayOptions,
   rebin: RebinState,
-  applyColorStyle: boolean
+  multiOverlay: boolean
 ): any {
   const obj = clone(item.rawObj);
 
@@ -172,13 +263,16 @@ function prepareDrawableClone(
     rebin2DInPlace(obj, rebin.rebinX, rebin.rebinY);
   }
 
-  // 2. Apply color & line/marker style
-  if (applyColorStyle && (item.kind === '1d' || item.kind === 'graph')) {
-    obj.fLineColor = item.color;
-    obj.fMarkerColor = item.color;
-    obj.fLineWidth = item.lineWidth;
-    obj.fMarkerStyle = item.markerStyle;
-    obj.fFillStyle = 0;
+  // 2. Apply color & marker visibility
+  const applyColor = multiOverlay || item.colorCustomized || item.kind === '1d';
+  if (applyColor && (item.kind === '1d' || item.kind === 'graph')) {
+    applyColorToGraphOrHist(obj, item.color, item.lineWidth, item.markerStyle, item.kind);
+  } else if (item.kind === 'graph') {
+    // Even on single uncustomized TGraphs, upgrade invisible 1-px dot markers when drawing points
+    if ((!obj.fMarkerStyle || obj.fMarkerStyle <= 1) && /p/i.test(item.drawOpt)) {
+      obj.fMarkerStyle = item.markerStyle;
+      obj.fMarkerSize = Math.max(0.9, obj.fMarkerSize || 1);
+    }
   }
 
   // 3. Apply area normalization
@@ -218,29 +312,91 @@ function prepareDrawableClone(
   return obj;
 }
 
-function get1DMinMax(obj: any, logY: boolean): { min: number; max: number } {
+interface Bounds2D {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+function get1DBounds(obj: any, logY: boolean): Bounds2D {
   const arr = obj?.fArray;
-  if (!arr) return { min: 0, max: 1 };
+  const minX: number = obj?.fXaxis?.fXmin ?? 0;
+  const maxX: number = obj?.fXaxis?.fXmax ?? 1;
+  if (!arr) return { minX, maxX, minY: 0, maxY: 1 };
   const nx: number = obj.fXaxis?.fNbins ?? Math.max(0, arr.length - 2);
   const sw2 = obj.fSumw2 && obj.fSumw2.length === arr.length ? obj.fSumw2 : null;
-  let min = Infinity;
-  let max = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
   for (let bx = 1; bx <= nx; bx++) {
     const v = arr[bx] ?? 0;
     const err = sw2 ? Math.sqrt(Math.max(0, sw2[bx])) : 0;
     const hi = v + err;
     const lo = v - err;
     if (logY) {
-      if (v > 0 && v < min) min = v;
-      if (hi > 0 && hi > max) max = hi;
+      if (v > 0 && v < minY) minY = v;
+      if (hi > 0 && hi > maxY) maxY = hi;
     } else {
-      if (lo < min) min = lo;
-      if (hi > max) max = hi;
+      if (lo < minY) minY = lo;
+      if (hi > maxY) maxY = hi;
     }
   }
-  if (!Number.isFinite(min)) min = logY ? 1e-6 : 0;
-  if (!Number.isFinite(max)) max = 1;
-  return { min, max };
+  if (!Number.isFinite(minY)) minY = logY ? 1e-6 : 0;
+  if (!Number.isFinite(maxY)) maxY = 1;
+  return { minX, maxX, minY, maxY };
+}
+
+function getGraphBounds(obj: any, logY: boolean): Bounds2D {
+  const n: number = obj?.fNpoints ?? obj?.fX?.length ?? 0;
+  const fx = obj?.fX ?? [];
+  const fy = obj?.fY ?? [];
+  const fEX = obj?.fEX;
+  const fEY = obj?.fEY;
+  const fEXlow = obj?.fEXlow ?? obj?.fExL;
+  const fEXhigh = obj?.fEXhigh ?? obj?.fExH;
+  const fEYlow = obj?.fEYlow ?? (Array.isArray(obj?.fEyL) ? obj.fEyL[0]?.fArray ?? obj.fEyL[0] : undefined);
+  const fEYhigh = obj?.fEYhigh ?? (Array.isArray(obj?.fEyH) ? obj.fEyH[0]?.fArray ?? obj.fEyH[0] : undefined);
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const x = fx[i];
+    const y = fy[i];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const exl = fEXlow ? (fEXlow[i] ?? 0) : fEX ? (fEX[i] ?? 0) : 0;
+    const exh = fEXhigh ? (fEXhigh[i] ?? 0) : fEX ? (fEX[i] ?? 0) : 0;
+    const eyl = fEYlow ? (fEYlow[i] ?? 0) : fEY ? (fEY[i] ?? 0) : 0;
+    const eyh = fEYhigh ? (fEYhigh[i] ?? 0) : fEY ? (fEY[i] ?? 0) : 0;
+
+    if (x - exl < minX) minX = x - exl;
+    if (x + exh > maxX) maxX = x + exh;
+    if (logY) {
+      if (y > 0 && y < minY) minY = y;
+      if (y + eyh > 0 && y + eyh > maxY) maxY = y + eyh;
+    } else {
+      if (y - eyl < minY) minY = y - eyl;
+      if (y + eyh > maxY) maxY = y + eyh;
+    }
+  }
+
+  if (!Number.isFinite(minX)) minX = 0;
+  if (!Number.isFinite(maxX)) maxX = 1;
+  if (!Number.isFinite(minY)) minY = logY ? 1e-6 : 0;
+  if (!Number.isFinite(maxY)) maxY = 1;
+  return { minX, maxX, minY, maxY };
+}
+
+function pickInitialColorForSingle(rawObj: any, kind: DrawableKind): number {
+  if (kind === 'graph') {
+    const c = rawObj?.fLineColor || rawObj?.fMarkerColor;
+    if (typeof c === 'number' && c > 0) {
+      return c;
+    }
+  }
+  return DEFAULT_OVERLAY_COLOR_SEQUENCE[0];
 }
 
 export interface DrawItemMeta {
@@ -257,6 +413,19 @@ export class OverlayManager {
   private nextItemId = 1;
   private nextTabId = 1;
   private renderToken = 0;
+  /** Maps active tab's OverlayItem.id -> live JSROOT painter & object for zero-reset in-place updates */
+  private liveItemMap = new Map<string, { painter: any; obj: any; legendEntry?: any }>();
+  private liveLegendPainter: any = null;
+  private livePadPainter: any = null;
+
+  private getLivePadPainter(): any {
+    return (
+      this.livePadPainter ??
+      getElementCanvPainter(this.plotContainer) ??
+      getElementMainPainter(this.plotContainer)?.getPadPainter?.() ??
+      null
+    );
+  }
 
   constructor(
     private readonly plotContainer: HTMLElement,
@@ -274,8 +443,7 @@ export class OverlayManager {
       items: [],
       options: defaultDisplayOptions(),
       rebin: defaultRebinState(),
-      padLog: { x: false, y: false, z: false },
-      padGrid: { x: false, y: false },
+      padState: defaultPadState(),
     };
   }
 
@@ -318,20 +486,60 @@ export class OverlayManager {
     return items.length > 0 ? items[0].kind : null;
   }
 
-  private snapshotPadLog(): void {
-    const padPainter = getElementPadPainter(this.plotContainer);
-    const pad = padPainter?.getRootPad();
-    if (!pad) return;
+  /**
+   * Captures all interactive JSROOT state on the active pad (zoom, log, grid,
+   * ticks, and dragged Legend / Stats positions) so edits never reset the view.
+   */
+  private snapshotPadState(): void {
+    const padPainter = this.getLivePadPainter();
+    if (!padPainter) return;
     const tab = this.getActiveTab();
-    tab.padLog = {
-      x: Boolean(pad.fLogx),
-      y: Boolean(pad.fLogy),
-      z: Boolean(pad.fLogz),
-    };
-    tab.padGrid = {
-      x: Boolean(pad.fGridx),
-      y: Boolean(pad.fGridy),
-    };
+    const ps = tab.padState;
+
+    const pad = padPainter.getRootPad();
+    if (pad) {
+      ps.logX = pad.fLogx ?? 0;
+      ps.logY = pad.fLogy ?? 0;
+      ps.logZ = pad.fLogz ?? 0;
+      ps.gridX = Boolean(pad.fGridx);
+      ps.gridY = Boolean(pad.fGridy);
+      ps.tickX = pad.fTickx ?? 0;
+      ps.tickY = pad.fTicky ?? 0;
+    }
+
+    const fp = padPainter.getFramePainter();
+    if (fp) {
+      const userZoomX = Boolean(fp.zoomChangedInteractive?.('x'));
+      const userZoomY = Boolean(fp.zoomChangedInteractive?.('y'));
+      const userZoomZ = Boolean(fp.zoomChangedInteractive?.('z'));
+      ps.zoomX = userZoomX && fp.zoom_xmin !== fp.zoom_xmax ? [fp.zoom_xmin, fp.zoom_xmax] : null;
+      ps.zoomY = userZoomY && fp.zoom_ymin !== fp.zoom_ymax ? [fp.zoom_ymin, fp.zoom_ymax] : null;
+      ps.zoomZ = userZoomZ && fp.zoom_zmin !== fp.zoom_zmax ? [fp.zoom_zmin, fp.zoom_zmax] : null;
+    }
+
+    const legPainter = padPainter.findPainterFor(null, '', clTLegend);
+    const legObj = legPainter?.getObject();
+    if (legObj && legObj.fX2NDC > legObj.fX1NDC && legObj.fY2NDC > legObj.fY1NDC) {
+      ps.legendNdc = {
+        x1: legObj.fX1NDC,
+        y1: legObj.fY1NDC,
+        x2: legObj.fX2NDC,
+        y2: legObj.fY2NDC,
+      };
+    }
+
+    const statsPainter =
+      padPainter.findPainterFor(null, 'stats', clTPaveStats) ??
+      padPainter.findPainterFor(null, '', clTPaveStats);
+    const statsObj = statsPainter?.getObject();
+    if (statsObj && statsObj.fX2NDC > statsObj.fX1NDC && statsObj.fY2NDC > statsObj.fY1NDC) {
+      ps.statsNdc = {
+        x1: statsObj.fX1NDC,
+        y1: statsObj.fY1NDC,
+        x2: statsObj.fX2NDC,
+        y2: statsObj.fY2NDC,
+      };
+    }
   }
 
   private refreshTabTitle(tab: PlotTab): void {
@@ -354,7 +562,7 @@ export class OverlayManager {
   }
 
   async createNewTab(): Promise<PlotTab> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.createBlankTab();
     this.tabs.push(tab);
     this.activeTabId = tab.id;
@@ -366,7 +574,7 @@ export class OverlayManager {
   async switchTab(tabId: string): Promise<void> {
     if (tabId === this.activeTabId) return;
     if (!this.tabs.some((t) => t.id === tabId)) return;
-    this.snapshotPadLog();
+    this.snapshotPadState();
     this.activeTabId = tabId;
     this.onStateChange();
     await this.render();
@@ -377,7 +585,6 @@ export class OverlayManager {
     if (idx === -1) return;
 
     if (this.tabs.length === 1) {
-      // Keep one clean empty tab instead of 0 tabs
       await this.clear();
       return;
     }
@@ -392,26 +599,21 @@ export class OverlayManager {
     await this.render();
   }
 
-  /**
-   * Draws a single object without "same":
-   * - If `openInNewTab` is true and the active tab already has a plot, automatically opens a new tab.
-   * - If `replaceInCurrentTab` is desired (e.g. live-updating a THnSparse projection on its own tab), reuses current tab.
-   */
   async drawSingle(rawObj: any, meta: DrawItemMeta, openInNewTab = true): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     let tab = this.getActiveTab();
 
     if (openInNewTab && tab.items.length > 0) {
       tab = this.createBlankTab(meta.label);
       this.tabs.push(tab);
       this.activeTabId = tab.id;
+    } else if (!meta.sparseKey || tab.sparseKey !== meta.sparseKey) {
+      tab.rebin = defaultRebinState();
+      tab.padState = defaultPadState();
     } else {
-      // Reset rebinning & log when replacing an unrelated plot
-      if (!meta.sparseKey || tab.sparseKey !== meta.sparseKey) {
-        tab.rebin = defaultRebinState();
-        tab.padLog = { x: false, y: false, z: false };
-        tab.padGrid = { x: false, y: false };
-      }
+      // Live-updating same THnSparse projection: clear old Y/Z zoom if projection changed
+      tab.padState.zoomY = null;
+      tab.padState.zoomZ = null;
     }
 
     const kind = classifyObject(rawObj);
@@ -423,8 +625,9 @@ export class OverlayManager {
       sourceInfo: `${meta.fileName} : ${meta.rootPath}`,
       rawObj,
       kind,
-      drawOpt: meta.drawOpt ?? defaultDrawOptFor(kind),
-      color: DEFAULT_OVERLAY_COLOR_SEQUENCE[0],
+      drawOpt: meta.drawOpt ?? defaultDrawOptFor(kind, rawObj),
+      color: pickInitialColorForSingle(rawObj, kind),
+      colorCustomized: false,
       lineWidth: 2,
       markerStyle: MARKER_STYLES[0],
       visible: true,
@@ -441,15 +644,15 @@ export class OverlayManager {
     await this.render();
   }
 
-  /**
-   * Superimposes onto the currently active tab ("same").
-   */
   async drawSame(rawObj: any, meta: DrawItemMeta): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.getActiveTab();
     const kind = classifyObject(rawObj);
 
-    if (tab.items.length === 0 || tab.items[0].kind === 'canvas' || kind === 'canvas') {
+    const nonOverlayable = (k: DrawableKind) =>
+      k === 'canvas' || k === 'graph2d' || k === 'multigraph';
+
+    if (tab.items.length === 0 || nonOverlayable(tab.items[0].kind) || nonOverlayable(kind)) {
       return this.drawSingle(rawObj, meta, false);
     }
 
@@ -462,8 +665,9 @@ export class OverlayManager {
       sourceInfo: `${meta.fileName} : ${meta.rootPath}`,
       rawObj,
       kind,
-      drawOpt: meta.drawOpt ?? defaultDrawOptFor(kind),
+      drawOpt: meta.drawOpt ?? defaultDrawOptFor(kind, rawObj),
       color,
+      colorCustomized: true,
       lineWidth: 2,
       markerStyle,
       visible: true,
@@ -480,11 +684,12 @@ export class OverlayManager {
   }
 
   async removeItem(id: string): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.getActiveTab();
     tab.items = tab.items.filter((i) => i.id !== id);
     if (tab.items.length === 0) {
       tab.rebin = defaultRebinState();
+      tab.padState = defaultPadState();
       tab.sparseKey = undefined;
     }
     this.refreshTabTitle(tab);
@@ -493,7 +698,7 @@ export class OverlayManager {
   }
 
   async toggleVisibility(id: string): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const item = this.getActiveTab().items.find((i) => i.id === id);
     if (!item) return;
     item.visible = !item.visible;
@@ -502,7 +707,7 @@ export class OverlayManager {
   }
 
   async updateItemDrawOpt(id: string, drawOpt: string): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const item = this.getActiveTab().items.find((i) => i.id === id);
     if (!item) return;
     item.drawOpt = drawOpt;
@@ -510,22 +715,68 @@ export class OverlayManager {
     await this.render();
   }
 
+  /**
+   * Updates curve color IN-PLACE without wiping or resetting the pad zoom/view!
+   */
   async setItemColor(id: string, rootColor: number): Promise<void> {
-    this.snapshotPadLog();
     const item = this.getActiveTab().items.find((i) => i.id === id);
     if (!item) return;
     item.color = rootColor;
+    item.colorCustomized = true;
+
+    const live = this.liveItemMap.get(id);
+    if (live?.painter && live.obj && (item.kind === '1d' || item.kind === 'graph')) {
+      applyColorToGraphOrHist(live.obj, rootColor, item.lineWidth, item.markerStyle, item.kind);
+      if (live.legendEntry) {
+        live.legendEntry.fLineColor = rootColor;
+        live.legendEntry.fMarkerColor = rootColor;
+      }
+      this.onStateChange();
+      try {
+        await live.painter.redraw();
+        if (this.liveLegendPainter) {
+          await this.liveLegendPainter.redraw();
+        }
+        return;
+      } catch {
+        // Fall through to full state-preserving render if in-place redraw fails
+      }
+    }
+
+    this.snapshotPadState();
     this.onStateChange();
     await this.render();
   }
 
+  /**
+   * Updates legend label IN-PLACE without wiping or resetting the pad zoom/view!
+   */
   async setItemLabel(id: string, newLabel: string): Promise<void> {
-    this.snapshotPadLog();
     const tab = this.getActiveTab();
     const item = tab.items.find((i) => i.id === id);
     if (!item) return;
     item.label = newLabel;
     this.refreshTabTitle(tab);
+
+    const live = this.liveItemMap.get(id);
+    if (live?.legendEntry && this.liveLegendPainter) {
+      live.legendEntry.fLabel = newLabel;
+      this.onStateChange();
+      try {
+        await this.liveLegendPainter.redraw();
+        return;
+      } catch {
+        // Fall through to state-preserving render
+      }
+    }
+
+    if (!tab.options.showLegend) {
+      // Legend isn't shown, so only UI chips/tabs needed updating — zero canvas redraw needed!
+      this.onStateChange();
+      return;
+    }
+
+    this.snapshotPadState();
     this.onStateChange();
     await this.render();
   }
@@ -534,7 +785,7 @@ export class OverlayManager {
     factorX: number,
     factorY: number
   ): Promise<{ applied: boolean; warning?: string }> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.getActiveTab();
     const kind = this.getActivePlotKind();
     if (kind !== '1d' && kind !== '2d') {
@@ -592,6 +843,11 @@ export class OverlayManager {
     tab.rebin.rebinX *= fx;
     tab.rebin.rebinY *= fy;
 
+    // For 1D rebin, Y values scale up by ~fx, so keep X zoom & auto-fit Y
+    if (kind === '1d') {
+      tab.padState.zoomY = null;
+    }
+
     this.onStateChange();
     await this.render();
     return {
@@ -601,23 +857,29 @@ export class OverlayManager {
   }
 
   async undoRebin(): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.getActiveTab();
     const prev = tab.rebin.history.pop();
     if (!prev) return;
     tab.rebin.rebinX = prev.rebinX;
     tab.rebin.rebinY = prev.rebinY;
+    if (this.getActivePlotKind() === '1d') {
+      tab.padState.zoomY = null;
+    }
     this.onStateChange();
     await this.render();
   }
 
   async resetRebin(): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.getActiveTab();
     if (tab.rebin.rebinX === 1 && tab.rebin.rebinY === 1 && tab.rebin.history.length === 0) {
       return;
     }
     tab.rebin = defaultRebinState();
+    if (this.getActivePlotKind() === '1d') {
+      tab.padState.zoomY = null;
+    }
     this.onStateChange();
     await this.render();
   }
@@ -626,9 +888,11 @@ export class OverlayManager {
     const tab = this.getActiveTab();
     tab.items = [];
     tab.rebin = defaultRebinState();
-    tab.padLog = { x: false, y: false, z: false };
-    tab.padGrid = { x: false, y: false };
+    tab.padState = defaultPadState();
     tab.sparseKey = undefined;
+    this.liveItemMap.clear();
+    this.liveLegendPainter = null;
+    this.livePadPainter = null;
     this.refreshTabTitle(tab);
     cleanup(this.plotContainer);
     this.plotContainer.innerHTML = '';
@@ -636,9 +900,20 @@ export class OverlayManager {
   }
 
   async updateOptions(partial: Partial<PlotDisplayOptions>): Promise<void> {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.getActiveTab();
+    const normChanged =
+      (partial.normalizeArea !== undefined && partial.normalizeArea !== tab.options.normalizeArea) ||
+      (partial.targetArea !== undefined && partial.targetArea !== tab.options.targetArea) ||
+      (partial.normalizeUseWidth !== undefined && partial.normalizeUseWidth !== tab.options.normalizeUseWidth);
+
     Object.assign(tab.options, partial);
+
+    // When normalization changes, keep X zoom & legend/stats/log, reset only Y zoom so curve isn't off-scale
+    if (normChanged) {
+      tab.padState.zoomY = null;
+    }
+
     this.onStateChange();
     if (tab.items.length > 0) {
       await this.render();
@@ -651,9 +926,64 @@ export class OverlayManager {
     }
   }
 
+  private buildLegendObject(
+    visibleItems: OverlayItem[],
+    prepared: any[],
+    tab: PlotTab
+  ): { legend: any; entries: any[] } {
+    const leg = create(clTLegend);
+    const rows = visibleItems.length;
+    const defaultHeight = Math.min(0.45, Math.max(0.08, rows * 0.055 + 0.03));
+
+    if (tab.padState.legendNdc) {
+      const box = tab.padState.legendNdc;
+      leg.fX1NDC = box.x1;
+      leg.fX2NDC = box.x2;
+      leg.fY2NDC = box.y2;
+      leg.fY1NDC = box.y1;
+    } else {
+      leg.fX1NDC = 0.56;
+      leg.fX2NDC = 0.89;
+      leg.fY2NDC = tab.options.showStats ? 0.72 : 0.88;
+      leg.fY1NDC = Math.max(0.28, leg.fY2NDC - defaultHeight);
+    }
+
+    leg.fFillColor = 0;
+    leg.fFillStyle = 1001;
+    leg.fBorderSize = 1;
+    leg.fTextSize = 0.03;
+    leg.fTextFont = 42;
+
+    const entries: any[] = [];
+    for (let i = 0; i < visibleItems.length; i++) {
+      const item = visibleItems[i];
+      const obj = prepared[i];
+      const entry = create(clTLegendEntry);
+      entry.fObject = obj;
+      entry.fLabel = item.label;
+      const optLower = item.drawOpt.toLowerCase();
+      if (item.kind === 'graph') {
+        entry.fOption = optLower.includes('l') ? 'lp' : 'pe';
+      } else {
+        entry.fOption = optLower.includes('p') ? 'lp' : optLower.includes('e') ? 'lep' : 'l';
+      }
+      entry.fLineColor = obj.fLineColor ?? item.color;
+      entry.fMarkerColor = obj.fMarkerColor ?? item.color;
+      entry.fMarkerStyle = obj.fMarkerStyle ?? item.markerStyle;
+      entry.fLineWidth = obj.fLineWidth ?? item.lineWidth;
+      leg.fPrimitives.Add(entry);
+      entries.push(entry);
+    }
+
+    return { legend: leg, entries };
+  }
+
   async render(): Promise<void> {
     const token = ++this.renderToken;
     const tab = this.getActiveTab();
+    this.liveItemMap.clear();
+    this.liveLegendPainter = null;
+    this.livePadPainter = null;
     cleanup(this.plotContainer);
     this.plotContainer.innerHTML = '';
 
@@ -666,87 +996,139 @@ export class OverlayManager {
 
     const multiOverlay = visibleItems.length > 1;
     const prepared = visibleItems.map((item) =>
-      prepareDrawableClone(item, tab.options, tab.rebin, multiOverlay || item.kind === '1d')
+      prepareDrawableClone(item, tab.options, tab.rebin, multiOverlay)
     );
 
-    // Auto-scale global Y-axis when overlaying multiple 1D histograms
-    const all1D = visibleItems.every((i) => i.kind === '1d');
-    if (multiOverlay && all1D) {
-      let gMin = Infinity;
-      let gMax = -Infinity;
-      for (const h of prepared) {
-        const { min, max } = get1DMinMax(h, tab.padLog.y);
-        if (min < gMin) gMin = min;
-        if (max > gMax) gMax = max;
+    // Auto-scale global Y (and X for overlaid TGraphs) across all 1D histograms & 1D TGraphs
+    const all1DOrGraph = visibleItems.every((i) => i.kind === '1d' || i.kind === 'graph');
+    const isLogY = tab.padState.logY > 0;
+    if (multiOverlay && all1DOrGraph) {
+      let gMinX = Infinity;
+      let gMaxX = -Infinity;
+      let gMinY = Infinity;
+      let gMaxY = -Infinity;
+
+      for (let i = 0; i < visibleItems.length; i++) {
+        const b =
+          visibleItems[i].kind === 'graph'
+            ? getGraphBounds(prepared[i], isLogY)
+            : get1DBounds(prepared[i], isLogY);
+        if (b.minX < gMinX) gMinX = b.minX;
+        if (b.maxX > gMaxX) gMaxX = b.maxX;
+        if (b.minY < gMinY) gMinY = b.minY;
+        if (b.maxY > gMaxY) gMaxY = b.maxY;
       }
-      if (Number.isFinite(gMin) && Number.isFinite(gMax) && gMax > gMin) {
-        if (tab.padLog.y) {
-          prepared[0].fMinimum = Math.max(gMin * 0.5, 1e-12);
-          prepared[0].fMaximum = gMax * 2.5;
+
+      if (Number.isFinite(gMinY) && Number.isFinite(gMaxY) && gMaxY > gMinY) {
+        let minY: number;
+        let maxY: number;
+        if (isLogY) {
+          minY = Math.max(gMinY * 0.5, 1e-12);
+          maxY = gMaxY * 2.5;
         } else {
-          const span = gMax - gMin;
-          prepared[0].fMinimum = gMin >= 0 ? 0 : gMin - span * 0.08;
-          prepared[0].fMaximum = gMax + span * 0.14;
+          const span = gMaxY - gMinY;
+          minY = gMinY >= 0 && visibleItems[0].kind === '1d' ? 0 : gMinY - span * 0.1;
+          maxY = gMaxY + span * 0.14;
+        }
+        prepared[0].fMinimum = minY;
+        prepared[0].fMaximum = maxY;
+        // For a TGraph with an embedded fHistogram saved from ROOT, update both fMinimum/fMaximum AND fYaxis/fXaxis limits
+        if (visibleItems[0].kind === 'graph' && prepared[0].fHistogram) {
+          const fh = prepared[0].fHistogram;
+          fh.fMinimum = minY;
+          fh.fMaximum = maxY;
+          if (fh.fYaxis) {
+            fh.fYaxis.fXmin = minY;
+            fh.fYaxis.fXmax = maxY;
+          }
+          if (fh.fXaxis && Number.isFinite(gMinX) && Number.isFinite(gMaxX) && gMaxX > gMinX) {
+            const xPad = (gMaxX - gMinX) * 0.05;
+            fh.fXaxis.fXmin = gMinX - xPad;
+            fh.fXaxis.fXmax = gMaxX + xPad;
+          }
         }
       }
     }
 
+    // Draw first object
     const firstOpt = this.buildDrawOpt(visibleItems[0], false);
-    await draw(this.plotContainer, prepared[0], firstOpt);
+    const p0 = await draw(this.plotContainer, prepared[0], firstOpt);
     if (token !== this.renderToken) return;
+    this.livePadPainter =
+      p0?.getPadPainter?.() ??
+      getElementCanvPainter(this.plotContainer) ??
+      getElementMainPainter(this.plotContainer)?.getPadPainter?.() ??
+      null;
+    this.liveItemMap.set(visibleItems[0].id, { painter: p0, obj: prepared[0] });
 
+    // Superimpose remaining objects
     for (let i = 1; i < visibleItems.length; i++) {
       const sameOpt = this.buildDrawOpt(visibleItems[i], true);
-      await draw(this.plotContainer, prepared[i], sameOpt);
+      const pi = await draw(this.plotContainer, prepared[i], sameOpt);
       if (token !== this.renderToken) return;
+      this.liveItemMap.set(visibleItems[i].id, { painter: pi, obj: prepared[i] });
     }
 
+    // Draw TLegend for 1D histograms & 1D graphs
     const legendEligible = visibleItems.some((i) => i.kind === '1d' || i.kind === 'graph');
     if (legendEligible && tab.options.showLegend) {
-      const leg = create(clTLegend);
-      const rows = visibleItems.length;
-      const height = Math.min(0.45, Math.max(0.08, rows * 0.055 + 0.03));
-      leg.fX1NDC = 0.56;
-      leg.fX2NDC = 0.89;
-      leg.fY2NDC = tab.options.showStats ? 0.72 : 0.88;
-      leg.fY1NDC = Math.max(0.28, leg.fY2NDC - height);
-      leg.fFillColor = 0;
-      leg.fFillStyle = 1001;
-      leg.fBorderSize = 1;
-      leg.fTextSize = 0.03;
-      leg.fTextFont = 42;
-
-      for (let i = 0; i < visibleItems.length; i++) {
-        const item = visibleItems[i];
-        const entry = create(clTLegendEntry);
-        entry.fObject = prepared[i];
-        entry.fLabel = item.label;
-        const optLower = item.drawOpt.toLowerCase();
-        entry.fOption = optLower.includes('p') ? 'lp' : optLower.includes('e') ? 'lep' : 'l';
-        entry.fLineColor = item.color;
-        entry.fMarkerColor = item.color;
-        entry.fMarkerStyle = item.markerStyle;
-        entry.fLineWidth = item.lineWidth;
-        leg.fPrimitives.Add(entry);
-      }
-      await draw(this.plotContainer, leg, '');
+      const { legend, entries } = this.buildLegendObject(visibleItems, prepared, tab);
+      this.liveLegendPainter = await draw(this.plotContainer, legend, '');
       if (token !== this.renderToken) return;
+      for (let i = 0; i < visibleItems.length; i++) {
+        const rec = this.liveItemMap.get(visibleItems[i].id);
+        if (rec) rec.legendEntry = entries[i];
+      }
     }
 
-    // Preserve any JSROOT built-in log scale or grid the user toggled on this tab
-    const padPainter = getElementPadPainter(this.plotContainer);
+    // Restore pad log, grid, ticks, dragged Stats position, and axis zoom ranges!
+    const padPainter = this.getLivePadPainter();
     if (padPainter) {
+      const ps = tab.padState;
       const pad = padPainter.getRootPad();
       if (pad) {
-        const needsRedraw =
-          tab.padGrid.x || tab.padGrid.y || tab.padLog.x || tab.padLog.y || tab.padLog.z;
-        if (needsRedraw) {
-          pad.fGridx = tab.padGrid.x ? 1 : 0;
-          pad.fGridy = tab.padGrid.y ? 1 : 0;
-          pad.fLogx = tab.padLog.x ? 1 : 0;
-          pad.fLogy = tab.padLog.y ? 1 : 0;
-          pad.fLogz = tab.padLog.z ? 1 : 0;
+        const needsPadRedraw =
+          ps.logX || ps.logY || ps.logZ || ps.gridX || ps.gridY || ps.tickX || ps.tickY;
+        if (needsPadRedraw) {
+          pad.fLogx = ps.logX;
+          pad.fLogy = ps.logY;
+          pad.fLogz = ps.logZ;
+          pad.fGridx = ps.gridX ? 1 : 0;
+          pad.fGridy = ps.gridY ? 1 : 0;
+          pad.fTickx = ps.tickX;
+          pad.fTicky = ps.tickY;
           await padPainter.redrawPadSnap();
+          if (token !== this.renderToken) return;
+        }
+      }
+
+      if (ps.statsNdc && tab.options.showStats) {
+        const statsPainter =
+          padPainter.findPainterFor(null, 'stats', clTPaveStats) ??
+          padPainter.findPainterFor(null, '', clTPaveStats);
+        const statsObj = statsPainter?.getObject();
+        if (statsObj && statsPainter) {
+          statsObj.fX1NDC = ps.statsNdc.x1;
+          statsObj.fY1NDC = ps.statsNdc.y1;
+          statsObj.fX2NDC = ps.statsNdc.x2;
+          statsObj.fY2NDC = ps.statsNdc.y2;
+          await statsPainter.redraw();
+          if (token !== this.renderToken) return;
+        }
+      }
+
+      if (ps.zoomX || ps.zoomY || ps.zoomZ) {
+        const fp = padPainter.getFramePainter();
+        if (fp) {
+          await fp.zoom(
+            ps.zoomX ? ps.zoomX[0] : undefined,
+            ps.zoomX ? ps.zoomX[1] : undefined,
+            ps.zoomY ? ps.zoomY[0] : undefined,
+            ps.zoomY ? ps.zoomY[1] : undefined,
+            ps.zoomZ ? ps.zoomZ[0] : undefined,
+            ps.zoomZ ? ps.zoomZ[1] : undefined,
+            true
+          );
         }
       }
     }
@@ -754,6 +1136,21 @@ export class OverlayManager {
 
   private buildDrawOpt(item: OverlayItem, isSame: boolean): string {
     let opt = (item.drawOpt || '').trim();
+
+    if (item.kind === 'graph') {
+      if (isSame) {
+        // For TGraph overlays in ROOT/JSROOT: omit 'A' (axis) and do NOT append trailing 'same'
+        opt = opt.replace(/\bsame\b/gi, '').replace(/a/gi, '').trim();
+        return opt || 'LP';
+      }
+      // First graph on pad needs 'A' to draw frame axes
+      if (!opt) return defaultDrawOptFor('graph', item.rawObj);
+      if (!/a/i.test(opt)) {
+        opt = `A${opt}`;
+      }
+      return opt;
+    }
+
     if (isSame && !/\bsame\b/i.test(opt)) {
       opt = opt ? `${opt} same` : 'same';
     }
@@ -761,34 +1158,38 @@ export class OverlayManager {
   }
 
   private buildExportBundle(): { items: ExportableHistogram[]; ctx: ExportContext } | null {
-    this.snapshotPadLog();
+    this.snapshotPadState();
     const tab = this.getActiveTab();
-    const visibleHists = tab.items.filter(
-      (i) => i.visible && (i.kind === '1d' || i.kind === '2d')
+    const visibleItems = tab.items.filter(
+      (i) => i.visible && (i.kind === '1d' || i.kind === '2d' || i.kind === 'graph')
     );
-    if (visibleHists.length === 0) {
+    if (visibleItems.length === 0) {
       return null;
     }
-    const multiOverlay = visibleHists.length > 1;
-    const items: ExportableHistogram[] = visibleHists.map((item) => ({
-      label: item.label,
-      fileName: item.fileName,
-      rootPath: item.rootPath,
-      kind: item.kind === '2d' ? '2d' : '1d',
-      drawOpt: item.drawOpt,
-      colorCss: rootColorToCss(item.color),
-      obj: prepareDrawableClone(item, tab.options, tab.rebin, multiOverlay || item.kind === '1d'),
-    }));
+    const multiOverlay = visibleItems.length > 1;
+    const items: ExportableHistogram[] = visibleItems.map((item) => {
+      const preparedObj = prepareDrawableClone(item, tab.options, tab.rebin, multiOverlay);
+      return {
+        label: item.label,
+        fileName: item.fileName,
+        rootPath: item.rootPath,
+        kind: item.kind === '2d' ? '2d' : item.kind === 'graph' ? 'graph' : '1d',
+        drawOpt: item.drawOpt,
+        colorCss: rootColorToCss(preparedObj.fLineColor ?? item.color),
+        obj: preparedObj,
+      };
+    });
+    const ps = tab.padState;
     const ctx: ExportContext = {
       rebinX: tab.rebin.rebinX,
       rebinY: tab.rebin.rebinY,
       normalized: tab.options.normalizeArea,
       targetArea: tab.options.targetArea,
       useBinWidth: tab.options.normalizeUseWidth,
-      logX: tab.padLog.x,
-      logY: tab.padLog.y,
-      logZ: tab.padLog.z,
-      grid: tab.padGrid.x || tab.padGrid.y,
+      logX: ps.logX > 0,
+      logY: ps.logY > 0,
+      logZ: ps.logZ > 0,
+      grid: ps.gridX || ps.gridY,
       showLegend: tab.options.showLegend,
     };
     return { items, ctx };

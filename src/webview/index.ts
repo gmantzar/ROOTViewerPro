@@ -248,10 +248,19 @@ function isContainerClass(className: string): boolean {
 }
 
 function canDrawSameClass(className: string): boolean {
+  if (
+    className.startsWith('TGraph2D') ||
+    className === 'TGraphPolar' ||
+    className === 'TGraphPolargram' ||
+    className === 'TGraphTime'
+  ) {
+    return false;
+  }
   return (
     className.startsWith('TH1') ||
-    className.startsWith('TProfile') ||
-    className.startsWith('TGraph')
+    (className.startsWith('TProfile') && !className.startsWith('TProfile2') && !className.startsWith('TProfile3')) ||
+    className.startsWith('TGraph') ||
+    className === 'TCutG'
   );
 }
 
@@ -267,7 +276,9 @@ function getClassBadge(className: string): { text: string; cls: string } {
   }
   if (className.startsWith('TH2') || className.startsWith('TProfile2')) return { text: 'TH2', cls: 'badge-th2' };
   if (className.startsWith('TH3')) return { text: 'TH3', cls: 'badge-th3' };
-  if (className.startsWith('TGraph')) return { text: 'TGr', cls: 'badge-graph' };
+  if (className === 'TMultiGraph') return { text: 'MGr', cls: 'badge-graph' };
+  if (className.startsWith('TGraph2D')) return { text: 'Gr2D', cls: 'badge-th2' };
+  if (className.startsWith('TGraph') || className === 'TCutG') return { text: 'TGr', cls: 'badge-graph' };
   if (className === 'TCanvas' || className === 'TPad') return { text: 'CAN', cls: 'badge-canvas' };
   if (className === 'TTree' || className === 'TNtuple') return { text: 'TREE', cls: 'badge-tree' };
   return { text: className.slice(0, 5), cls: 'badge-other' };
@@ -979,7 +990,7 @@ exportMenu.querySelectorAll('.dropdown-item').forEach((itemBtn) => {
     } else if (kind === 'csv') {
       const csv = overlayManager.exportCsv();
       if (!csv) {
-        showToast('No TH1 or TH2 histogram active to export as CSV.', true);
+        showToast('No TH1, TH2, or TGraph active to export as CSV.', true);
         return;
       }
       vscode.postMessage({
@@ -992,7 +1003,7 @@ exportMenu.querySelectorAll('.dropdown-item').forEach((itemBtn) => {
     } else if (kind === 'py') {
       const py = overlayManager.exportMatplotlibPython();
       if (!py) {
-        showToast('No TH1 or TH2 histogram active to export as Matplotlib script.', true);
+        showToast('No TH1, TH2, or TGraph active to export as Matplotlib script.', true);
         return;
       }
       vscode.postMessage({

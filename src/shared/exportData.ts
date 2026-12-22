@@ -4,10 +4,10 @@ export interface ExportableHistogram {
   label: string;
   fileName: string;
   rootPath: string;
-  kind: '1d' | '2d';
+  kind: '1d' | '2d' | 'graph';
   drawOpt: string;
   colorCss: string;
-  /** Prepared (already rebinned & normalized if enabled) JSROOT histogram */
+  /** Prepared (already rebinned & normalized if enabled) JSROOT histogram or TGraph */
   obj: any;
 }
 
@@ -59,6 +59,47 @@ function getBinError(obj: any, flatIdx: number): number {
   return Math.sqrt(Math.max(0, obj?.fArray?.[flatIdx] ?? 0));
 }
 
+function extractGraphArrays(obj: any): {
+  x: number[];
+  y: number[];
+  exLow: number[];
+  exHigh: number[];
+  eyLow: number[];
+  eyHigh: number[];
+  hasErrors: boolean;
+} {
+  const n: number = obj?.fNpoints ?? obj?.fX?.length ?? 0;
+  const x: number[] = new Array(n);
+  const y: number[] = new Array(n);
+  const exLow: number[] = new Array(n);
+  const exHigh: number[] = new Array(n);
+  const eyLow: number[] = new Array(n);
+  const eyHigh: number[] = new Array(n);
+
+  const fx = obj?.fX ?? [];
+  const fy = obj?.fY ?? [];
+  const fEX = obj?.fEX;
+  const fEY = obj?.fEY;
+  const fEXlow = obj?.fEXlow ?? obj?.fExL;
+  const fEXhigh = obj?.fEXhigh ?? obj?.fExH;
+  const fEYlow = obj?.fEYlow ?? (Array.isArray(obj?.fEyL) ? obj.fEyL[0]?.fArray ?? obj.fEyL[0] : undefined);
+  const fEYhigh = obj?.fEYhigh ?? (Array.isArray(obj?.fEyH) ? obj.fEyH[0]?.fArray ?? obj.fEyH[0] : undefined);
+
+  let hasErrors = false;
+  for (let i = 0; i < n; i++) {
+    x[i] = fx[i] ?? 0;
+    y[i] = fy[i] ?? 0;
+    exLow[i] = fEXlow ? (fEXlow[i] ?? 0) : fEX ? (fEX[i] ?? 0) : 0;
+    exHigh[i] = fEXhigh ? (fEXhigh[i] ?? 0) : fEX ? (fEX[i] ?? 0) : 0;
+    eyLow[i] = fEYlow ? (fEYlow[i] ?? 0) : fEY ? (fEY[i] ?? 0) : 0;
+    eyHigh[i] = fEYhigh ? (fEYhigh[i] ?? 0) : fEY ? (fEY[i] ?? 0) : 0;
+    if (exLow[i] > 0 || exHigh[i] > 0 || eyLow[i] > 0 || eyHigh[i] > 0) {
+      hasErrors = true;
+    }
+  }
+  return { x, y, exLow, exHigh, eyLow, eyHigh, hasErrors };
+}
+
 function csvEscape(val: string): string {
   if (/[",\n\r]/.test(val)) {
     return `"${val.replace(/"/g, '""')}"`;
@@ -77,7 +118,7 @@ function arraysClose(a: number[], b: number[]): boolean {
 }
 
 /**
- * Exports 1D (single or overlaid) or 2D histograms to clean CSV.
+ * Exports 1D (single or overlaid), 2D histograms, or TGraphs to clean CSV.
  */
 export function generateCsv(items: ExportableHistogram[], ctx: ExportContext): string {
   if (items.length === 0) {
@@ -87,7 +128,7 @@ export function generateCsv(items: ExportableHistogram[], ctx: ExportContext): s
   const lines: string[] = [];
   lines.push('# Exported by ROOT Viewer Pro');
   for (const item of items) {
-    lines.push(`# Histogram: ${item.label} | File: ${item.fileName} | Path: ${item.rootPath}`);
+    lines.push(`# Object: ${item.label} | File: ${item.fileName} | Path: ${item.rootPath}`);
   }
   if (ctx.rebinX > 1 || ctx.rebinY > 1) {
     lines.push(`# Rebin: X=${ctx.rebinX}${items[0].kind === '2d' ? `, Y=${ctx.rebinY}` : ''}`);
@@ -120,7 +161,56 @@ export function generateCsv(items: ExportableHistogram[], ctx: ExportContext): s
     return lines.join('\n') + '\n';
   }
 
-  // 1D histograms
+  // All TGraphs
+  if (items.every((i) => i.kind === 'graph')) {
+    if (items.length === 1) {
+      const g = extractGraphArrays(items[0].obj);
+      lines.push('point,x,y,ex_low,ex_high,ey_low,ey_high');
+      for (let i = 0; i < g.x.length; i++) {
+        lines.push(`${i},${g.x[i]},${g.y[i]},${g.exLow[i]},${g.exHigh[i]},${g.eyLow[i]},${g.eyHigh[i]}`);
+      }
+    } else {
+      lines.push('graph,point,x,y,ex_low,ex_high,ey_low,ey_high');
+      for (const item of items) {
+        const g = extractGraphArrays(item.obj);
+        for (let i = 0; i < g.x.length; i++) {
+          lines.push(
+            `${csvEscape(item.label)},${i},${g.x[i]},${g.y[i]},${g.exLow[i]},${g.exHigh[i]},${g.eyLow[i]},${g.eyHigh[i]}`
+          );
+        }
+      }
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  // 1D histograms (or mixed 1D + TGraph)
+  const hasMixedGraph = items.some((i) => i.kind === 'graph');
+  if (hasMixedGraph) {
+    lines.push('series,index,x,y,ex_low,ex_high,ey_low,ey_high');
+    for (const item of items) {
+      if (item.kind === 'graph') {
+        const g = extractGraphArrays(item.obj);
+        for (let i = 0; i < g.x.length; i++) {
+          lines.push(
+            `${csvEscape(item.label)},${i},${g.x[i]},${g.y[i]},${g.exLow[i]},${g.exHigh[i]},${g.eyLow[i]},${g.eyHigh[i]}`
+          );
+        }
+      } else {
+        const axX = axisToInfo(item.obj.fXaxis, 0);
+        for (let bx = 1; bx <= axX.nbins; bx++) {
+          const xLo = binToLowEdge(axX, bx);
+          const xHi = binToUpEdge(axX, bx);
+          const xMid = 0.5 * (xLo + xHi);
+          const halfW = 0.5 * (xHi - xLo);
+          const val = item.obj.fArray?.[bx] ?? 0;
+          const err = getBinError(item.obj, bx);
+          lines.push(`${csvEscape(item.label)},${bx},${xMid},${val},${halfW},${halfW},${err},${err}`);
+        }
+      }
+    }
+    return lines.join('\n') + '\n';
+  }
+
   const hists1d = items.filter((i) => i.kind === '1d');
   if (hists1d.length === 1) {
     const h = hists1d[0];
@@ -137,7 +227,6 @@ export function generateCsv(items: ExportableHistogram[], ctx: ExportContext): s
     return lines.join('\n') + '\n';
   }
 
-  // Multiple 1D histograms: side-by-side if common binning, otherwise tidy long format
   const axes = hists1d.map((h) => axisToInfo(h.obj.fXaxis, 0));
   const edgeLists = axes.map((a) => getEdges(a));
   const sameBinning = edgeLists.every((e) => arraysClose(e, edgeLists[0]));
@@ -182,10 +271,6 @@ function pyStr(s: string): string {
   return JSON.stringify(s);
 }
 
-/**
- * Light conversion of common ROOT TLatex tokens into Matplotlib-friendly strings
- * while keeping the result valid even without full LaTeX installed.
- */
 function rootTitleToMpl(s: string): string {
   if (!s) return '';
   return s
@@ -282,52 +367,82 @@ export function generateMatplotlibPython(
     return lines.join('\n') + '\n';
   }
 
-  // 1D histograms
-  const hists1d = items.filter((i) => i.kind === '1d');
+  // 1D histograms & TGraphs (supports single, multiple, or mixed overlays)
+  const plotItems = items.filter((i) => i.kind === '1d' || i.kind === 'graph');
   lines.push('');
   lines.push('fig, ax = plt.subplots(figsize=(8, 5.5), dpi=150)');
   lines.push('');
 
-  for (let idx = 0; idx < hists1d.length; idx++) {
-    const h = hists1d[idx];
-    const axX = axisToInfo(h.obj.fXaxis, 0);
-    const xEdges = getEdges(axX);
-    const yVals: number[] = new Array(axX.nbins);
-    const yErrs: number[] = new Array(axX.nbins);
-    for (let bx = 1; bx <= axX.nbins; bx++) {
-      yVals[bx - 1] = h.obj.fArray?.[bx] ?? 0;
-      yErrs[bx - 1] = getBinError(h.obj, bx);
-    }
+  for (let idx = 0; idx < plotItems.length; idx++) {
+    const item = plotItems[idx];
+    if (item.kind === 'graph') {
+      const g = extractGraphArrays(item.obj);
+      const optLower = item.drawOpt.toLowerCase();
+      const fmt = optLower.includes('l') ? '-o' : 'o';
 
-    const optLower = h.drawOpt.toLowerCase();
-    const drawAsPoints = optLower.includes('e') || optLower.includes('p');
-
-    lines.push(`# --- Histogram ${idx + 1}: ${h.label} ---`);
-    lines.push(`x_edges_${idx} = ${formatPyArray(xEdges)}`);
-    lines.push(`y_${idx} = ${formatPyArray(yVals)}`);
-    lines.push(`yerr_${idx} = ${formatPyArray(yErrs)}`);
-    if (drawAsPoints) {
-      lines.push(`x_centers_${idx} = 0.5 * (x_edges_${idx}[:-1] + x_edges_${idx}[1:])`);
-      lines.push(
-        `ax.errorbar(x_centers_${idx}, y_${idx}, yerr=yerr_${idx}, fmt="o", markersize=3.5, capsize=1.5, color=${pyStr(h.colorCss)}, label=${pyStr(h.label)})`
-      );
+      lines.push(`# --- Graph ${idx + 1}: ${item.label} ---`);
+      lines.push(`x_${idx} = ${formatPyArray(g.x)}`);
+      lines.push(`y_${idx} = ${formatPyArray(g.y)}`);
+      if (g.hasErrors) {
+        lines.push(`xerr_${idx} = np.vstack([${formatPyArray(g.exLow)}, ${formatPyArray(g.exHigh)}])`);
+        lines.push(`yerr_${idx} = np.vstack([${formatPyArray(g.eyLow)}, ${formatPyArray(g.eyHigh)}])`);
+        lines.push(
+          `ax.errorbar(x_${idx}, y_${idx}, xerr=xerr_${idx}, yerr=yerr_${idx}, fmt=${pyStr(fmt)}, markersize=4.5, capsize=2, color=${pyStr(item.colorCss)}, label=${pyStr(item.label)})`
+        );
+      } else {
+        lines.push(
+          `ax.plot(x_${idx}, y_${idx}, ${pyStr(fmt)}, markersize=4.5, linewidth=1.6, color=${pyStr(item.colorCss)}, label=${pyStr(item.label)})`
+        );
+      }
+      lines.push('');
     } else {
-      lines.push(
-        `ax.stairs(y_${idx}, x_edges_${idx}, color=${pyStr(h.colorCss)}, linewidth=1.6, label=${pyStr(h.label)})`
-      );
+      const axX = axisToInfo(item.obj.fXaxis, 0);
+      const xEdges = getEdges(axX);
+      const yVals: number[] = new Array(axX.nbins);
+      const yErrs: number[] = new Array(axX.nbins);
+      for (let bx = 1; bx <= axX.nbins; bx++) {
+        yVals[bx - 1] = item.obj.fArray?.[bx] ?? 0;
+        yErrs[bx - 1] = getBinError(item.obj, bx);
+      }
+
+      const optLower = item.drawOpt.toLowerCase();
+      const drawAsPoints = optLower.includes('e') || optLower.includes('p');
+
+      lines.push(`# --- Histogram ${idx + 1}: ${item.label} ---`);
+      lines.push(`x_edges_${idx} = ${formatPyArray(xEdges)}`);
+      lines.push(`y_${idx} = ${formatPyArray(yVals)}`);
+      lines.push(`yerr_${idx} = ${formatPyArray(yErrs)}`);
+      if (drawAsPoints) {
+        lines.push(`x_centers_${idx} = 0.5 * (x_edges_${idx}[:-1] + x_edges_${idx}[1:])`);
+        lines.push(
+          `ax.errorbar(x_centers_${idx}, y_${idx}, yerr=yerr_${idx}, fmt="o", markersize=3.5, capsize=1.5, color=${pyStr(item.colorCss)}, label=${pyStr(item.label)})`
+        );
+      } else {
+        lines.push(
+          `ax.stairs(y_${idx}, x_edges_${idx}, color=${pyStr(item.colorCss)}, linewidth=1.6, label=${pyStr(item.label)})`
+        );
+      }
+      lines.push('');
     }
-    lines.push('');
   }
 
-  const primaryAxX = axisToInfo(hists1d[0].obj.fXaxis, 0);
-  const primaryYTitle = (hists1d[0].obj.fYaxis?.fTitle || 'Counts').trim();
-  const plotTitle = hists1d.length === 1 ? (hists1d[0].obj.fTitle || hists1d[0].label) : '';
+  // Axis titles from first item (supporting both TH1 and TGraph.fHistogram / semicolon-delimited fTitle)
+  const firstObj = plotItems[0].obj;
+  let xTitle = firstObj.fXaxis?.fTitle || firstObj.fHistogram?.fXaxis?.fTitle || '';
+  let yTitle = firstObj.fYaxis?.fTitle || firstObj.fHistogram?.fYaxis?.fTitle || '';
+  let plotTitle = plotItems.length === 1 ? (firstObj.fTitle || plotItems[0].label) : '';
+  if (typeof firstObj.fTitle === 'string' && firstObj.fTitle.includes(';')) {
+    const parts = firstObj.fTitle.split(';');
+    if (plotItems.length === 1) plotTitle = parts[0] || plotTitle;
+    if (!xTitle && parts[1]) xTitle = parts[1];
+    if (!yTitle && parts[2]) yTitle = parts[2];
+  }
 
   if (plotTitle) {
     lines.push(`ax.set_title(${pyStr(rootTitleToMpl(plotTitle))})`);
   }
-  lines.push(`ax.set_xlabel(${pyStr(rootTitleToMpl(primaryAxX.title || primaryAxX.name))})`);
-  lines.push(`ax.set_ylabel(${pyStr(rootTitleToMpl(primaryYTitle))})`);
+  lines.push(`ax.set_xlabel(${pyStr(rootTitleToMpl(xTitle || 'X'))})`);
+  lines.push(`ax.set_ylabel(${pyStr(rootTitleToMpl(yTitle || 'Y'))})`);
   if (ctx.logX) lines.push('ax.set_xscale("log")');
   if (ctx.logY) lines.push('ax.set_yscale("log")');
   if (ctx.grid) lines.push('ax.grid(True, alpha=0.35)');
